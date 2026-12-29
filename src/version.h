@@ -5,7 +5,7 @@ namespace sansa
 {
 
 
-  std::string sansaVersionNumber = "0.3.1";
+  std::string sansaVersionNumber = "0.5.1";
 
   inline 
     void printTitle(std::string const& title) 
