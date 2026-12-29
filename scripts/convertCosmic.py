@@ -27,7 +27,7 @@ for rec in vcf.header_iter():
 # Set VCF INFO fields
 reservedkey = set(["GRCh", "Chrom From", "Location From min", "Location From max", "Strand From", "Chrom To", "Location To min", "Location To max", "Strand To", "Mutation Type", "Chromosome:G_Start..G_Stop"])
 keydict = dict()
-with gzip.open(args.breaks) as f:
+with gzip.open(args.breaks, "rt") as f:
     reader = csv.DictReader(f, delimiter="\t")
     for row in reader:
         for k in row.keys():
@@ -47,7 +47,7 @@ vcf.close()
 
 # Append VCF records
 with open(args.out, "a") as outf:
-    with gzip.open(args.breaks) as f:
+    with gzip.open(args.breaks, "rt") as f:
         reader = csv.DictReader(f, delimiter="\t")
         for row in reader:
             svtype = None

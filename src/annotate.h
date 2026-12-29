@@ -30,7 +30,6 @@ namespace sansa
 
   struct AnnotateConfig {
     typedef std::map<std::string, int32_t> TChrMap;
-    bool hasCT;
     bool matchSvType;
     bool bestMatch;
     bool reportNoMatch;
@@ -135,14 +134,13 @@ namespace sansa
   
   int annotate(int argc, char** argv) {
     AnnotateConfig c;
-    c.hasCT = false;
     std::string strategy = "best";
     
     // Parameter
     boost::program_options::options_description generic("Generic options");
     generic.add_options()
       ("help,?", "show help message")
-      ("anno,a", boost::program_options::value<boost::filesystem::path>(&c.annofile)->default_value("anno.bcf"), "output annotation VCF/BCF file")
+      ("anno,a", boost::program_options::value<boost::filesystem::path>(&c.annofile)->default_value("anno.bcf"), "output annotation BCF file")
       ("output,o", boost::program_options::value<boost::filesystem::path>(&c.matchfile)->default_value("query.tsv.gz"), "gzipped output file for query SVs")
       ;
 
@@ -179,8 +177,14 @@ namespace sansa
     boost::program_options::options_description visible_options;
     visible_options.add(generic).add(svopt).add(gtfopt);
     boost::program_options::variables_map vm;
-    boost::program_options::store(boost::program_options::command_line_parser(argc, argv).options(cmdline_options).positional(pos_args).run(), vm);
-    boost::program_options::notify(vm);
+    try {
+      boost::program_options::store(boost::program_options::command_line_parser(argc, argv).options(cmdline_options).positional(pos_args).run(), vm);
+      boost::program_options::notify(vm);
+    } catch (boost::program_options::error const& e) {
+      std::cerr << "Error: " << e.what() << std::endl;
+      std::cerr << visible_options << "\n";
+      return -1;
+    }
     
     // Check command line arguments
     if ((vm.count("help")) || (!vm.count("input-file"))) {

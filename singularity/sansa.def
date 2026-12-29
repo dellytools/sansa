@@ -24,7 +24,7 @@ Stage: final
        /opt/sansa/bin/sansa /bin/sansa
 
 %post
-	SANSAVERSION=`./bin/sansa --version`
+	SANSAVERSION=`/bin/sansa --version 2>&1 | head -n 1`
 	echo "export SANSAVERSION=\"${SANSAVERSION}\"" >> $SINGULARITY_ENVIRONMENT
 	CREATEDATE=`date`
 	echo "export CREATEDATE=\"${CREATEDATE}\"" >> $SINGULARITY_ENVIRONMENT

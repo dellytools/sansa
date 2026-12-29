@@ -67,8 +67,12 @@ namespace sansa
 	std::cerr << "Corrupted BED file!" << std::endl;
 	return 0;
       }
-      int32_t start = boost::lexical_cast<int32_t>(*tokIter++);
-      int32_t end = boost::lexical_cast<int32_t>(*tokIter++);
+      int32_t start = 0;
+      int32_t end = 0;
+      if ((!_nextTokenInt(tokIter, tokens.end(), start)) || (!_nextTokenInt(tokIter, tokens.end(), end))) {
+	std::cerr << "Corrupted BED file!" << std::endl;
+	return 0;
+      }
       if (tokIter == tokens.end()) {
 	std::cerr << "Name is missing in BED file!" << std::endl;
 	return 0;
@@ -77,7 +81,7 @@ namespace sansa
       char strand = '*';
       std::string biotype = "NA";
       if (tokIter != tokens.end()) ++tokIter; // skip score
-      if (tokIter != tokens.end()) strand = boost::lexical_cast<char>(*tokIter++);
+      if (tokIter != tokens.end()) strand = std::string(*tokIter++)[0];
       if (tokIter != tokens.end()) biotype = *tokIter++;
       int32_t idval = geneIds.size();
       typename TIdMap::const_iterator idIter = idMap.find(val);
@@ -118,7 +122,7 @@ namespace sansa
     // Overlapping intervals for each label
     TGenomicRegions overlappingRegions;
     overlappingRegions.resize(gRegions.size(), TChromosomeRegions());
-    parseBEDAll(c, overlappingRegions, geneIds, pCoding);
+    if (!parseBEDAll(c, overlappingRegions, geneIds, pCoding)) return 0;
 
     // Make intervals non-overlapping for each label
     for(uint32_t refIndex = 0; refIndex < overlappingRegions.size(); ++refIndex) {

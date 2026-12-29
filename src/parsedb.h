@@ -59,6 +59,7 @@ namespace sansa
     // Parse VCF records
     bcf1_t* rec = bcf_init();
     int32_t svid = 0;
+    bool writeOk = true;
     int32_t sitecount = 0;
     int32_t lastRID = -1;
     int32_t refIndex = -1;
@@ -73,7 +74,11 @@ namespace sansa
       if (rec->rid != lastRID) {
 	lastRID = rec->rid;
 	std::string chrName = bcf_hdr_id2name(hdr, rec->rid);
-	refIndex = c.nchr[chrName];
+	typename TConfig::TChrMap::const_iterator itChr = c.nchr.find(chrName);
+	if (itChr == c.nchr.end()) {
+	  refIndex = -1;
+	  std::cerr << "Warning: Contig " << chrName << " is not defined in the VCF/BCF header, records are skipped!" << std::endl;
+	} else refIndex = itChr->second;
       }
 
       // Unpack INFO
@@ -83,7 +88,7 @@ namespace sansa
       std::string svtval = "NA";
       if (!_parseSVTYPE(hdr, rec, svtval)) parsed = false;
       std::string ctval("NA");
-      if (_parse_bcf_string(hdr, rec, "CT", ctval)) c.hasCT = true;
+      _parse_bcf_string(hdr, rec, "CT", ctval);
       std::string chr2Name(bcf_hdr_id2name(hdr, rec->rid));
       _parse_bcf_string(hdr, rec, "CHR2", chr2Name);      
       int32_t pos2val = -1;
@@ -100,6 +105,11 @@ namespace sansa
       if (!parseALTBND) parsed = false;
       int32_t svlength = deriveSvLength(rec, svtval, endsv, svlenval);
       
+      // Undeclared contigs
+      if (refIndex == -1) parsed = false;
+      typename TConfig::TChrMap::const_iterator itChr2 = c.nchr.find(chr2Name);
+      if (itChr2 == c.nchr.end()) parsed = false;
+
       // Numerical SV type
       int32_t svtint = _decodeOrientation(ctval, svtval);
       if (svtint == -1) parsed = false;
@@ -111,7 +121,8 @@ namespace sansa
 
       // Store SV
       if (parsed) {
-	SV dbsv = SV(refIndex, startsv, c.nchr[chr2Name], endsv, svid, qualval, svtint, svlength);
+	SV dbsv = SV(refIndex, startsv, itChr2->second, endsv, svid, qualval, svtint, svlength);
+	dbsv.hasCT = (ctval != "NA");
 	_makeCanonical(dbsv);
 	svs.push_back(dbsv);
 	std::string id("id");
@@ -120,7 +131,7 @@ namespace sansa
 	id += padNumber;
 	_remove_info_tag(hdr_out, rec, "ANNOID");
 	bcf_update_info_string(hdr_out, rec, "ANNOID", id.c_str());
-	bcf_write1(ofile, hdr_out, rec);
+	if (bcf_write1(ofile, hdr_out, rec) < 0) writeOk = false;
 	++svid;
       }
     }
@@ -138,6 +149,10 @@ namespace sansa
     bcf_hdr_destroy(hdr);
     hts_close(ofile);
     bcf_close(ifile);
+    if (!writeOk) {
+      std::cerr << "Error: Failed to write BCF record to " << c.annofile.string() << std::endl;
+      return false;
+    }
 
     // Build BCF index
     bcf_index_build(c.annofile.string().c_str(), 14);

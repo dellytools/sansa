@@ -59,12 +59,13 @@ namespace sansa
     int32_t qual;
     int32_t svt;
     int32_t svlen;
+    bool hasCT;
     
-    SV() : chr(0), svStart(0), chr2(0), svEnd(0), id(-1), qual(0), svt(-1), svlen(-1) {}
+    SV() : chr(0), svStart(0), chr2(0), svEnd(0), id(-1), qual(0), svt(-1), svlen(-1), hasCT(false) {}
 
-    SV(int32_t const c1, int32_t const pos1, int32_t const c2, int32_t pos2) : chr(c1), svStart(pos1), chr2(c2), svEnd(pos2), id(-1), qual(0), svt(-1), svlen(-1) {}
+    SV(int32_t const c1, int32_t const pos1, int32_t const c2, int32_t pos2) : chr(c1), svStart(pos1), chr2(c2), svEnd(pos2), id(-1), qual(0), svt(-1), svlen(-1), hasCT(false) {}
 
-    SV(int32_t const c1, int32_t const pos1, int32_t const c2, int32_t pos2, int32_t const ival, int32_t const qval, int32_t const svtval, int32_t const svl) : chr(c1), svStart(pos1), chr2(c2), svEnd(pos2), id(ival), qual(qval), svt(svtval), svlen(svl) {}
+    SV(int32_t const c1, int32_t const pos1, int32_t const c2, int32_t pos2, int32_t const ival, int32_t const qval, int32_t const svtval, int32_t const svl) : chr(c1), svStart(pos1), chr2(c2), svEnd(pos2), id(ival), qual(qval), svt(svtval), svlen(svl), hasCT(false) {}
 
     bool operator<(const SV& sv2) const {
       return ((chr<sv2.chr) || ((chr==sv2.chr) && (svStart<sv2.svStart)) || ((chr==sv2.chr) && (svStart==sv2.svStart) && (chr2<sv2.chr2)) || ((chr==sv2.chr) && (svStart==sv2.svStart) && (chr2==sv2.chr2) && (svEnd<sv2.svEnd)) || ((chr==sv2.chr) && (svStart==sv2.svStart) && (chr2==sv2.chr2) && (svEnd==sv2.svEnd) && (id < sv2.id)));
@@ -178,6 +179,7 @@ namespace sansa
   _parseSVTYPE(bcf_hdr_t* hdr, bcf1_t* rec, std::string& svtval) {
     if (_parse_bcf_string(hdr, rec, "SVTYPE", svtval)) return true;
     else {
+      if (rec->n_allele < 2) return false;
       std::string altAllele = rec->d.allele[1];
       if ((altAllele.size() > 2) && (altAllele[0] == '<') && (altAllele[altAllele.size() - 1] == '>')) {
 	svtval = altAllele.substr(1,altAllele.size()-2);
@@ -222,7 +224,7 @@ namespace sansa
     else if (endval != -1) return endval;
     else {
       if (svtval == "INS") return rec->pos + 1;
-      if (svtval == "DEL") {
+      if ((svtval == "DEL") && (rec->n_allele > 1)) {
 	std::string refAllele = rec->d.allele[0];
 	std::string altAllele = rec->d.allele[1];
 	if ((altAllele.size()) && (refAllele.size() > altAllele.size()) && (altAllele[0] != '<')) {
@@ -237,6 +239,7 @@ namespace sansa
   parseAltBnd(bcf_hdr_t* hdr, bcf1_t* rec, std::string& svtval, std::string& ctval, std::string& chr2Name, int32_t& endval) {
     if (endval != -1) return true;  // Done.
     if (svtval != "BND") return false;
+    if (rec->n_allele < 2) return false;
     std::string altAllele = rec->d.allele[1];
     std::size_t found1 = altAllele.find_first_of("[");
     std::size_t found2 = altAllele.find_last_of("[");
@@ -247,10 +250,15 @@ namespace sansa
     if ((found1 == std::string::npos) || (found2 == std::string::npos)) return false;
     if (found1 + 1 >= found2) return false;
     altAllele = altAllele.substr(found1 + 1, found2 - found1 - 1);
-    std::size_t sepa = altAllele.find_first_of(":");
+    std::size_t sepa = altAllele.find_last_of(":");
     if (sepa == std::string::npos) return false;
     chr2Name = altAllele.substr(0, sepa);
-    endval = boost::lexical_cast<int32_t>(altAllele.substr(sepa+1));
+    try {
+      endval = boost::lexical_cast<int32_t>(altAllele.substr(sepa+1));
+    } catch (boost::bad_lexical_cast const&) {
+      endval = -1;
+      return false;
+    }
     std::string chr1Name = bcf_hdr_id2name(hdr, rec->rid);
     if (chr1Name == chr2Name) {
       // Fix SV type
@@ -304,6 +312,36 @@ namespace sansa
       }
     }
     return svlenval;
+  }
+
+  // Sum of ALT allele indices of sample i, -1 if the genotype is missing.
+  // Handles haploid genotypes (ploidy 1 or padded with bcf_int32_vector_end).
+  inline int32_t
+  _gtAlleleSum(int32_t const* gt, int32_t const ploidy, int32_t const i) {
+    int32_t ac = 0;
+    int32_t called = 0;
+    for(int32_t k = 0; k < ploidy; ++k) {
+      int32_t const v = gt[i * ploidy + k];
+      if (v == bcf_int32_vector_end) break;
+      if (bcf_gt_is_missing(v)) return -1;
+      ac += bcf_gt_allele(v);
+      ++called;
+    }
+    return (called ? ac : -1);
+  }
+
+  // Parse the next token as integer, false if there is no token or it is not a number
+  template<typename TIterator>
+  inline bool
+  _nextTokenInt(TIterator& tokIter, TIterator const& tokEnd, int32_t& val) {
+    if (tokIter == tokEnd) return false;
+    try {
+      val = boost::lexical_cast<int32_t>(*tokIter);
+    } catch (boost::bad_lexical_cast const&) {
+      return false;
+    }
+    ++tokIter;
+    return true;
   }
 
   inline double

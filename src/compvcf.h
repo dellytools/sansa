@@ -55,14 +55,15 @@ namespace sansa
     int32_t trperiod;
     int32_t score;
     int32_t bestMatchId;
+    int32_t recIdx;
     double gtConc;
     double nonrefGtConc;
     std::string id;
     std::string allele;
     std::vector<int32_t> gt;
 
-    CompSVRecord() : match(0), tid(0), mtid(0), svStart(0), svEnd(0), svLen(0), svt(0), qual(0), consBp(0), trperiod(0), score(0), bestMatchId(0), gtConc(0), nonrefGtConc(0), id(""), allele("") {}
-    CompSVRecord(int32_t const t, int32_t const svS) : match(0), tid(t), mtid(0), svStart(svS), svEnd(0), svLen(0), svt(0), qual(0), consBp(0), trperiod(0), score(0), bestMatchId(0), gtConc(0), nonrefGtConc(0), id(""), allele("") {}
+    CompSVRecord() : match(0), tid(0), mtid(0), svStart(0), svEnd(0), svLen(0), svt(0), qual(0), consBp(0), trperiod(0), score(0), bestMatchId(0), recIdx(-1), gtConc(0), nonrefGtConc(0), id(""), allele("") {}
+    CompSVRecord(int32_t const t, int32_t const svS) : match(0), tid(t), mtid(0), svStart(svS), svEnd(0), svLen(0), svt(0), qual(0), consBp(0), trperiod(0), score(0), bestMatchId(0), recIdx(-1), gtConc(0), nonrefGtConc(0), id(""), allele("") {}
 
     bool operator<(const CompSVRecord& sv2) const {
       return ((tid<sv2.tid) || ((tid==sv2.tid) && (svStart<sv2.svStart)) || ((tid==sv2.tid) && (svStart==sv2.svStart) && (svEnd<sv2.svEnd)));
@@ -76,6 +77,7 @@ namespace sansa
     bool checkCT;
     bool checkSVT;
     int32_t qualthres;
+    int32_t ponqual;
     int32_t bpdiff;
     int32_t minsize;
     int32_t maxsize;
@@ -195,7 +197,8 @@ namespace sansa
 	  continue;
 	}
 	if (std::abs(basesv[i].svEnd - compsv[j].svEnd) > win) continue;
-	float bprat = 1 - (float) std::max(std::abs(basesv[i].svStart - compsv[j].svStart), std::abs(basesv[i].svEnd - compsv[j].svEnd)) / (float) (win);
+	float bprat = 1;
+	if (win > 0) bprat = 1 - (float) std::max(std::abs(basesv[i].svStart - compsv[j].svStart), std::abs(basesv[i].svEnd - compsv[j].svEnd)) / (float) (win);
 	float sizerat = 1;
 	if ((basesv[i].svLen) && (compsv[j].svLen)) {
 	  sizerat = (float) basesv[i].svLen / (float) compsv[j].svLen;
@@ -222,7 +225,7 @@ namespace sansa
 	    if ((bestId < 0) || (bestId < minId)) continue;
 	    score = 1.0 - bestId;
 	  }
-	  scorerat = 1 - score / c.divergence;
+	  scorerat = (c.divergence > 0) ? (1 - score / c.divergence) : 1;
 	  if (scorerat < 0) scorerat = 0;
 	}
 	// Match
@@ -237,12 +240,12 @@ namespace sansa
 
 	// Update best match
 	int32_t matchScore = (int32_t) ((bprat + sizerat + scorerat + gtconc) * 100);
-	if (compsv[j].score < matchScore) {
+	if ((compsv[j].match == 1) || (compsv[j].score < matchScore)) {
 	  compsv[j].score = matchScore;
 	  compsv[j].bestMatchId = i;
 	}
-	if (basesv[i].score < matchScore) {
-	  basesv[i].score = (int32_t) ((bprat + sizerat + scorerat + gtconc) * 100);
+	if ((basesv[i].match == 1) || (basesv[i].score < matchScore)) {
+	  basesv[i].score = matchScore;
 	  basesv[i].bestMatchId = j;
 	}
 	//std::cerr << basesv[i].tid << ',' << basesv[i].svStart << ',' << basesv[i].svEnd << ',' << basesv[i].id << ',' << basesv[i].svLen << std::endl;
@@ -302,8 +305,10 @@ namespace sansa
     // Parse BCF
     std::cerr << '[' << boost::posix_time::to_simple_string(boost::posix_time::second_clock::local_time()) << "] " << "Parsing VCF/BCF file " << filename << std::endl;
     uint32_t svcounter = 0;
+    int32_t recIdx = -1;
     bcf1_t* rec = bcf_init1();
     while (bcf_read(ifile, hdr, rec) == 0) {
+      ++recIdx;
       bcf_unpack(rec, BCF_UN_INFO);
 
       // Check SV type
@@ -314,8 +319,7 @@ namespace sansa
       if (_isKeyPresent(hdr, "SVTYPE")) {
 	if (bcf_get_info_string(hdr, rec, "SVTYPE", &svt, &nsvt) > 0) {
 	  svtVal = std::string(svt);
-	  if (_isKeyPresent(hdr, "CT")) {
-	    bcf_get_info_string(hdr, rec, "CT", &ct, &nct);
+	  if (bcf_get_info_string(hdr, rec, "CT", &ct, &nct) > 0) {
 	    ctVal = std::string(ct);
 	  } else {
 	    if (svtVal == "INS") ctVal = "NtoN";
@@ -337,6 +341,8 @@ namespace sansa
 	if (svtVal == "NA") svtVal = altSymbol;
 	else {
 	  if ((altSymbol == "CN0") || (altSymbol == "CN1")) altSymbol = "DEL";
+	  std::size_t colon = altSymbol.find(':');
+	  if (colon != std::string::npos) altSymbol = altSymbol.substr(0, colon);  // <DUP:TANDEM>, <INS:ME:ALU>, ...
 	  if (altSymbol.substr(0,3) == "INS") altSymbol = "INS";
 	  if (altSymbol.substr(0,3) == "DEL") altSymbol = "DEL";
 	  if (svtVal != altSymbol) {
@@ -365,8 +371,8 @@ namespace sansa
 	if (svtVal == "DEL") {
 	  if (_isKeyPresent(hdr, "SVLEN")) {
 	    if (bcf_get_info_int32(hdr, rec, "SVLEN", &svend, &nsvend) > 0) {
-	      if (*svend < 0) svEndVal = rec->pos - (*svend);
-	      else svEndVal = rec->pos + (*svend);
+	      if (*svend < 0) svEndVal = rec->pos + 1 - (*svend);
+	      else svEndVal = rec->pos + 1 + (*svend);
 	    }
 	  }
 	}
@@ -375,19 +381,27 @@ namespace sansa
       // Insertion length
       if (_isKeyPresent(hdr, "INSLEN")) {
 	if (bcf_get_info_int32(hdr, rec, "INSLEN", &inslen, &ninslen) > 0) inslenVal = *inslen;
-      } else if (svtVal  == "INS") {
+      }
+      if ((inslenVal == -1) && (svtVal  == "INS")) {
 	if (_isKeyPresent(hdr, "SVLEN")) {
 	  if (bcf_get_info_int32(hdr, rec, "SVLEN", &inslen, &ninslen) > 0) inslenVal = *inslen;
 	}
       }
 
       // BNDs
-      int32_t svStartVal = rec->pos;
+      bool const oldTra = (svtVal == "TRA");
+      if (oldTra) svtVal = "BND";
+      int32_t svStartVal = rec->pos + 1;  // 1-based, as VCF POS
       if (svtVal == "BND") {
 	int32_t pos2val = -1;
+	chr2Name.clear();
 	if ((_isKeyPresent(hdr, "CHR2")) && (_isKeyPresent(hdr, "POS2"))) {
 	  if (bcf_get_info_int32(hdr, rec, "POS2", &pos2, &npos2) > 0) pos2val = *pos2;
 	  if (bcf_get_info_string(hdr, rec, "CHR2", &chr2, &nchr2) > 0) chr2Name = std::string(chr2);
+	  if ((oldTra) && (pos2val == -1)) pos2val = svEndVal;
+	} else if ((altAllele.find('[') == std::string::npos) && (altAllele.find(']') == std::string::npos) && (_isKeyPresent(hdr, "CHR2")) && (svEndVal != -1) && (bcf_get_info_string(hdr, rec, "CHR2", &chr2, &nchr2) > 0)) {
+	  chr2Name = std::string(chr2);
+	  pos2val = svEndVal;
 	} else {
 	  // Parse ALT
 	  std::vector<std::size_t> posBND;
@@ -408,10 +422,14 @@ namespace sansa
 	    continue;
 	  }
 	  altAllele = altAllele.substr(posBND[0] + 1, posBND[1] - posBND[0] - 1);
-	  found = altAllele.find(':');
+	  found = altAllele.rfind(':');
 	  if (found!=std::string::npos) {
 	    chr2Name = altAllele.substr(0, found);
-	    pos2val = boost::lexical_cast<int32_t>(altAllele.substr(found + 1));
+	    try {
+	      pos2val = boost::lexical_cast<int32_t>(altAllele.substr(found + 1));
+	    } catch (boost::bad_lexical_cast const&) {
+	      pos2val = -1;
+	    }
 	  }
 	}
 	if ((!chr2Name.empty()) && (pos2val != -1)) {
@@ -434,7 +452,7 @@ namespace sansa
       // Assign SV end position
       if (svEndVal == -1) {
 	if (altSymbol == "NA") {
-	  if (svtVal == "DEL") svEndVal = rec->pos + (refAllele.size() - altAllele.size());
+	  if (svtVal == "DEL") svEndVal = rec->pos + 1 + (refAllele.size() - altAllele.size());
 	  else if (svtVal == "INS") svEndVal = rec->pos + 1;
 	  else {
 	    success=false;
@@ -465,7 +483,7 @@ namespace sansa
 
       // Assign SV length
       if (svtVal != "INS") {
-	if (svtVal != "BND") svLenVal = svEndVal - rec->pos;
+	if (svtVal != "BND") svLenVal = svEndVal - (rec->pos + 1);
       } else {
 	svEndVal = rec->pos + 1;
 	svLenVal = inslenVal;
@@ -477,6 +495,7 @@ namespace sansa
 	// Define SV event
 	CompSVRecord sv;
 	sv.match = 0;
+	sv.recIdx = recIdx;
 	std::string chrname = std::string(bcf_hdr_id2name(hdr, rec->rid));
 	if (c.chrmap.find(chrname) == c.chrmap.end()) c.chrmap.insert(std::make_pair(chrname, c.chrmap.size()));
 	sv.tid = c.chrmap[chrname];
@@ -504,15 +523,17 @@ namespace sansa
 
 	// Check genotypes
 	bcf_unpack(rec, BCF_UN_ALL);
-	bcf_get_format_int32(hdr, rec, "GT", &gt, &ngt);
+	int32_t const ngtval = bcf_get_format_int32(hdr, rec, "GT", &gt, &ngt);
+	int32_t const ploidy = ((ngtval > 0) && (bcf_hdr_nsamples(hdr) > 0)) ? (ngtval / bcf_hdr_nsamples(hdr)) : 0;
 	sv.gt.resize(c.samples.size(), -1); // Missing GT initialization
 	int32_t gtsum = 0;
-	for (int i = 0; i < bcf_hdr_nsamples(hdr); ++i) {
-	  if ((bcf_gt_allele(gt[i*2]) != -1) && (bcf_gt_allele(gt[i*2 + 1]) != -1)) {
+	for (int i = 0; ((ploidy > 0) && (i < bcf_hdr_nsamples(hdr))); ++i) {
+	  int32_t const ac = _gtAlleleSum(gt, ploidy, i);
+	  if (ac != -1) {
 	    std::string sname = hdr->samples[i];
 	    if (smap.find(sname) != smap.end()) {
-	      sv.gt[smap[sname]] = bcf_gt_allele(gt[i*2]) + bcf_gt_allele(gt[i*2 + 1]);
-	      gtsum += bcf_gt_allele(gt[i*2]) + bcf_gt_allele(gt[i*2 + 1]);
+	      sv.gt[smap[sname]] = ac;
+	      gtsum += ac;
 	    }
 	  }
 	}
@@ -531,7 +552,7 @@ namespace sansa
 	  }
 	  sv.id = std::string(rec->d.id);
 	  if (sv.id == ".") {
-	    sv.id = std::string(bcf_hdr_id2name(hdr, rec->rid)) + "-" + boost::lexical_cast<std::string>(rec->pos) + "-ID" + boost::lexical_cast<std::string>(++svcounter);
+	    sv.id = std::string(bcf_hdr_id2name(hdr, rec->rid)) + "-" + boost::lexical_cast<std::string>(rec->pos + 1) + "-ID" + boost::lexical_cast<std::string>(++svcounter);
 	  }
 	  if ((c.checkID) && (allIds.find(sv.id) != allIds.end())) {
 	    success=false;
@@ -567,6 +588,17 @@ namespace sansa
     return success;
   }
 
+  inline void
+  _warnDisjointChr(std::vector<CompSVRecord> const& basesv, std::vector<CompSVRecord> const& compsv) {
+    if ((basesv.empty()) || (compsv.empty())) return;
+    std::set<int32_t> baseTid;
+    for(uint32_t i = 0; i < basesv.size(); ++i) baseTid.insert(basesv[i].tid);
+    for(uint32_t j = 0; j < compsv.size(); ++j) {
+      if (baseTid.find(compsv[j].tid) != baseTid.end()) return;
+    }
+    std::cerr << "Warning: The two VCF/BCF files share no chromosome names (chr1 vs. 1?), no SV can match!" << std::endl;
+  }
+
   inline int
   compvcfRun(CompvcfConfig& c) {
 
@@ -582,6 +614,7 @@ namespace sansa
     sort(compsv.begin(), compsv.end());
 
     // Recall, precission, GT concordance
+    _warnDisjointChr(basesv, compsv);
     compareSVs(c, basesv, compsv);
 
     // Metrics
@@ -604,12 +637,14 @@ namespace sansa
       if (compsv[j].match) ++tp_comp;
       else ++fp;
     }
-    double recall = (double) (tp_base) / (double) (basesv.size());
-    double precision = (double) (tp_base) / (double) (tp_base + fp);
-    double redundancyRation = (double) redundant / (double) (tp_base);
-    double f1 = 2 * recall * precision / (recall + precision);
-    gtconc /= (double) (tp_base);
-    nonrefgtconc /= (double) (tp_base);
+    double recall = (basesv.empty()) ? 0 : (double) (tp_base) / (double) (basesv.size());
+    double precision = (tp_comp + fp) ? (double) (tp_comp) / (double) (tp_comp + fp) : 0;
+    double redundancyRation = (tp_base) ? (double) redundant / (double) (tp_base) : 0;
+    double f1 = ((recall + precision) > 0) ? 2 * recall * precision / (recall + precision) : 0;
+    if (tp_base) {
+      gtconc /= (double) (tp_base);
+      nonrefgtconc /= (double) (tp_base);
+    }
 
     std::string filename = c.outprefix + ".tsv";
     std::ofstream ofile(filename.c_str());
@@ -682,8 +717,14 @@ namespace sansa
     boost::program_options::options_description visible_options;
     visible_options.add(generic);
     boost::program_options::variables_map vm;
-    boost::program_options::store(boost::program_options::command_line_parser(argc, argv).options(cmdline_options).positional(pos_args).run(), vm);
-    boost::program_options::notify(vm);
+    try {
+      boost::program_options::store(boost::program_options::command_line_parser(argc, argv).options(cmdline_options).positional(pos_args).run(), vm);
+      boost::program_options::notify(vm);
+    } catch (boost::program_options::error const& e) {
+      std::cerr << "Error: " << e.what() << std::endl;
+      std::cerr << visible_options << "\n";
+      return -1;
+    }
     
 
     // Check command line arguments

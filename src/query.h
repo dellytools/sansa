@@ -38,11 +38,11 @@ namespace sansa
 	bpoint = svEnd;
       }
       for(typename TChromosomeRegions::const_iterator itg = gRegions[rid].begin(); itg != gRegions[rid].end(); ++itg) {
-	if (itg->start - bpoint > c.maxDistance) break;
+	if (itg->start + 1 - bpoint > c.maxDistance) break;
 	if (bpoint - itg->end > c.maxDistance) continue;
 	int32_t featureDist = 0;
 	if (bpoint > itg->end) featureDist = itg->end - bpoint;
-	if (bpoint < itg->start) featureDist = itg->start - bpoint;
+	if (bpoint <= itg->start) featureDist = itg->start + 1 - bpoint;  // features are 0-based, half-open; bpoint is 1-based
 	dist.push_back(std::make_pair(featureDist, itg - gRegions[rid].begin()));
       }
 
@@ -126,7 +126,11 @@ namespace sansa
       if (rec->rid != lastRID) {
 	lastRID = rec->rid;
 	std::string chrName = bcf_hdr_id2name(hdr, rec->rid);
-	refIndex = c.nchr[chrName];
+	typename TConfig::TChrMap::const_iterator itChr = c.nchr.find(chrName);
+	if (itChr == c.nchr.end()) {
+	  refIndex = -1;
+	  std::cerr << "Warning: Contig " << chrName << " is not defined in the VCF/BCF header, records are skipped!" << std::endl;
+	} else refIndex = itChr->second;
       }
       
       // Unpack INFO
@@ -153,6 +157,11 @@ namespace sansa
       if (!parseALTBND) parsed = false;
       int32_t svlength = deriveSvLength(rec, svtval, endsv, svlenval);
 
+      // Undeclared contigs
+      if (refIndex == -1) parsed = false;
+      typename TConfig::TChrMap::const_iterator itChr2 = c.nchr.find(chr2Name);
+      if (itChr2 == c.nchr.end()) parsed = false;
+
       // Numerical SV type
       int32_t svtint = _decodeOrientation(ctval, svtval);
       if (svtint == -1) parsed = false;
@@ -162,20 +171,22 @@ namespace sansa
 
       // Generate query SV
       if (parsed) { 
-	SV qsv = SV(refIndex, startsv, c.nchr[chr2Name], endsv, 0, qualval, svtint, svlength);
+	int32_t const refIndex2 = itChr2->second;
+	SV qsv = SV(refIndex, startsv, refIndex2, endsv, 0, qualval, svtint, svlength);
+	qsv.hasCT = (ctval != "NA");
 	_makeCanonical(qsv);
             
 	// Annotate genes
 	std::string featureBp1 = "";
 	std::string featureBp2 = "";
 	std::string featureContained = "";
-	if (c.gtfFileFormat != -1) geneAnnotation(c, gRegions, geneIds, qsv.chr, qsv.svStart, qsv.chr2, qsv.svEnd, featureBp1, featureBp2, featureContained);
+	if (c.gtfFileFormat != -1) geneAnnotation(c, gRegions, geneIds, refIndex, startsv, refIndex2, endsv, featureBp1, featureBp2, featureContained);
 	if (featureBp1.empty()) featureBp1 = "NA";
 	if (featureBp2.empty()) featureBp2 = "NA";
 	if (featureContained.empty()) featureContained = "NA";
 
 	// Any breakpoint hit?
-	typename TSV::iterator itSV = std::lower_bound(svs.begin(), svs.end(), SV(qsv.chr, std::max(0, qsv.svStart - c.bpwindow), qsv.chr2, qsv.svEnd));
+	typename TSV::iterator itSV = std::lower_bound(svs.begin(), svs.end(), SV(qsv.chr, std::max(0, qsv.svStart - c.bpwindow), -1, -1));
 	int32_t bestID = -1;
 	float bestScore = -1;
 	bool noMatch = true;
@@ -184,7 +195,13 @@ namespace sansa
 	  int32_t startDiff = std::abs(itSV->svStart - qsv.svStart);
 	  if (startDiff > c.bpwindow) break;
 	  if (itSV->chr2 != qsv.chr2) continue;
-	  if ((c.matchSvType) && (itSV->svt != qsv.svt)) continue;
+	  if (c.matchSvType) {
+	    if ((itSV->hasCT) && (qsv.hasCT)) {
+	      if (itSV->svt != qsv.svt) continue;
+	    } else {
+	      if (_translateSvType(itSV->svt) != _translateSvType(qsv.svt)) continue;
+	    }
+	  }
 	  int32_t endDiff = std::abs(itSV->svEnd - qsv.svEnd);
 	  if (endDiff > c.bpwindow) continue;
 	  if (itSV->id == -1) continue;
@@ -234,7 +251,7 @@ namespace sansa
 	    std::string padNumber = boost::lexical_cast<std::string>(itSV->id);
 	    padNumber.insert(padNumber.begin(), 9 - padNumber.length(), '0');
 	    id += padNumber;
-	    dataOut << id << '\t' << bcf_hdr_id2name(hdr, rec->rid) << '\t' << startsv << '\t' << chr2Name << '\t' <<  endsv << '\t' << rec->d.id << '\t' << qualval << '\t' << _translateSvType(qsv.svt) << '\t' << _translateCt(qsv.svt) << '\t' << svlength << '\t' << featureBp1 << '\t' << featureBp2;
+	    dataOut << id << '\t' << bcf_hdr_id2name(hdr, rec->rid) << '\t' << startsv << '\t' << chr2Name << '\t' <<  endsv << '\t' << rec->d.id << '\t' << qualval << '\t' << _translateSvType(svtint) << '\t' << _translateCt(svtint) << '\t' << svlength << '\t' << featureBp1 << '\t' << featureBp2;
 	    if (c.containedGenes) dataOut << '\t' << featureContained << std::endl;
 	    else dataOut << std::endl;
 	  }
@@ -248,7 +265,7 @@ namespace sansa
 	    padNumber.insert(padNumber.begin(), 9 - padNumber.length(), '0');
 	    id += padNumber;
 	  }
-	  dataOut << id << '\t' << bcf_hdr_id2name(hdr, rec->rid) << '\t' << startsv << '\t' << chr2Name << '\t' << endsv << '\t' << rec->d.id << '\t' << qualval << '\t' << _translateSvType(qsv.svt) << '\t' << _translateCt(qsv.svt) << '\t' << svlength << '\t' << featureBp1 << '\t' << featureBp2;
+	  dataOut << id << '\t' << bcf_hdr_id2name(hdr, rec->rid) << '\t' << startsv << '\t' << chr2Name << '\t' << endsv << '\t' << rec->d.id << '\t' << qualval << '\t' << _translateSvType(svtint) << '\t' << _translateCt(svtint) << '\t' << svlength << '\t' << featureBp1 << '\t' << featureBp2;
 	  if (c.containedGenes) dataOut << '\t' << featureContained << std::endl;
 	  else dataOut << std::endl;
 	}

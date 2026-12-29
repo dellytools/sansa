@@ -2,6 +2,7 @@
 #define MARKDUP_H
 
 #include <iostream>
+#include <cmath>
 #include <fstream>
 #include <boost/unordered_map.hpp>
 #include <boost/graph/adjacency_list.hpp>
@@ -44,6 +45,7 @@ namespace sansa
   struct SVEvent {
     bool duplicate;
     int32_t tid;
+    int32_t mtid;
     int32_t svStart;
     int32_t svEnd;
     int32_t svLen;
@@ -153,13 +155,18 @@ namespace sansa
     bcf1_t* rec = bcf_init1();
     while (bcf_read(ifile, hdr, rec) == 0) {
       bcf_unpack(rec, BCF_UN_INFO);
+      if (rec->n_allele < 2) {
+	std::cerr << "Error: SV site without ALT allele: " << rec->d.id << std::endl;
+	success = false;
+	continue;
+      }
 
       // Check SV type
-      if (_isKeyPresent(hdr, "SVTYPE")) {
-	bcf_get_info_string(hdr, rec, "SVTYPE", &svt, &nsvt);
+      svtVal = "NA";
+      ctVal = "NA";
+      if (bcf_get_info_string(hdr, rec, "SVTYPE", &svt, &nsvt) > 0) {
 	svtVal = std::string(svt);
-	bcf_get_info_string(hdr, rec, "CT", &ct, &nct);
-	ctVal = std::string(ct);
+	if (bcf_get_info_string(hdr, rec, "CT", &ct, &nct) > 0) ctVal = std::string(ct);
       } else {
 	std::string refAllele = rec->d.allele[0];
 	std::string altAllele = rec->d.allele[1];
@@ -173,13 +180,12 @@ namespace sansa
       }
 
       // Check size and PASS
-      if (_isKeyPresent(hdr, "END")) {
-	bcf_get_info_int32(hdr, rec, "END", &svend, &nsvend);
+      if (bcf_get_info_int32(hdr, rec, "END", &svend, &nsvend) > 0) {
 	svEndVal = *svend;
       } else {
 	std::string refAllele = rec->d.allele[0];
 	std::string altAllele = rec->d.allele[1];
-	if (refAllele.size() > altAllele.size()) svEndVal = rec->pos + (refAllele.size() - altAllele.size());
+	if (refAllele.size() > altAllele.size()) svEndVal = rec->pos + 1 + (refAllele.size() - altAllele.size());
 	else svEndVal = rec->pos + 1;
       }
       bool pass = true;
@@ -197,18 +203,28 @@ namespace sansa
       else {
 	if (_isKeyPresent(hdr, "CONSENSUS")) precise=true;
       }	
-      if ((rec->qual >= c.qualthres) && (pass)) {
+      float const qualVal = (std::isnan(rec->qual)) ? 0 : rec->qual;
+      if ((qualVal >= c.qualthres) && (pass)) {
 	// Define SV event
 	SVEvent sv;
 	sv.duplicate = false;
 	sv.tid = rec->rid;
+	sv.mtid = rec->rid;
 	sv.svStart = rec->pos;
 	sv.svEnd = sv.svStart + 1;
 	sv.svLen = 1;
 	sv.svt = _decodeOrientation(ctVal, svtVal);
-	sv.qual = rec->qual;
-	if (svtVal != "INS") {
-	  sv.svLen = svEndVal - rec->pos;
+	sv.qual = qualVal;
+	if ((svtVal == "BND") || (svtVal == "TRA")) {
+	  // Inter-chromosomal
+	  std::string chr2Name;
+	  if (_parse_bcf_string(hdr, rec, "CHR2", chr2Name)) sv.mtid = bcf_hdr_name2id(hdr, chr2Name.c_str());
+	  int32_t pos2val = -1;
+	  if (_parse_bcf_int32(hdr, rec, "POS2", pos2val)) svEndVal = pos2val;
+	  sv.svEnd = svEndVal;
+	  sv.svLen = 1;
+	} else if (svtVal != "INS") {
+	  sv.svLen = std::max(1, svEndVal - (int32_t) (rec->pos + 1));
 	  sv.svEnd = svEndVal;
 	} else {
 	  sv.svLen = inslenVal;
@@ -226,10 +242,15 @@ namespace sansa
 	bcf_unpack(rec, BCF_UN_ALL);
 	bool precise = false;
 	if (bcf_get_info_flag(hdr, rec, "PRECISE", 0, 0) > 0) precise = true;
-	bcf_get_format_int32(hdr, rec, "GT", &gt, &ngt);
+	int32_t const ngtval = bcf_get_format_int32(hdr, rec, "GT", &gt, &ngt);
+	int32_t const ploidy = ((ngtval > 0) && (bcf_hdr_nsamples(hdr) > 0)) ? (ngtval / bcf_hdr_nsamples(hdr)) : 0;
+	int32_t ngqval = -1;
+	bool gqInt = false;
 	if (_isKeyPresent(hdr, "GQ")) {
-	  if (_getFormatType(hdr, "GQ") == BCF_HT_INT) bcf_get_format_int32(hdr, rec, "GQ", &gq, &ngq);
-	  else if (_getFormatType(hdr, "GQ") == BCF_HT_REAL) bcf_get_format_float(hdr, rec, "GQ", &gqf, &ngq);
+	  if (_getFormatType(hdr, "GQ") == BCF_HT_INT) {
+	    gqInt = true;
+	    ngqval = bcf_get_format_int32(hdr, rec, "GQ", &gq, &ngq);
+	  } else if (_getFormatType(hdr, "GQ") == BCF_HT_REAL) ngqval = bcf_get_format_float(hdr, rec, "GQ", &gqf, &ngq);
 	}
 	if (_isKeyPresent(hdr, "DV")) bcf_get_format_int32(hdr, rec, "DV", &dv, &ndv);
 	if (_isKeyPresent(hdr, "DR")) bcf_get_format_int32(hdr, rec, "DR", &dr, &ndr);
@@ -237,14 +258,18 @@ namespace sansa
 	if (_isKeyPresent(hdr, "RR")) bcf_get_format_int32(hdr, rec, "RR", &rr, &nrr);
 
 	sv.vaf.resize(bcf_hdr_nsamples(hdr), 0);
-	sv.gq.resize(bcf_hdr_nsamples(hdr), 0);
+	sv.gq.resize(bcf_hdr_nsamples(hdr), -1);  // -1: no GQ
 	sv.gt.resize(bcf_hdr_nsamples(hdr), 0);
-	for (int i = 0; i < bcf_hdr_nsamples(hdr); ++i) {
-	  if ((bcf_gt_allele(gt[i*2]) != -1) && (bcf_gt_allele(gt[i*2 + 1]) != -1)) {
-	    sv.gt[i] = bcf_gt_allele(gt[i*2]) + bcf_gt_allele(gt[i*2 + 1]);
-	    if (gq != NULL) {
-	      if (_getFormatType(hdr, "GQ") == BCF_HT_INT) sv.gq[i] = gq[i];
-	      else if (_getFormatType(hdr, "GQ") == BCF_HT_REAL) sv.gq[i] = gqf[i];
+	for (int i = 0; ((ploidy > 0) && (i < bcf_hdr_nsamples(hdr))); ++i) {
+	  int32_t const ac = _gtAlleleSum(gt, ploidy, i);
+	  if (ac != -1) {
+	    sv.gt[i] = ac;
+	    if (ngqval >= bcf_hdr_nsamples(hdr)) {
+	      if (gqInt) {
+		if ((gq[i] != bcf_int32_missing) && (gq[i] != bcf_int32_vector_end)) sv.gq[i] = gq[i];
+	      } else {
+		if ((!bcf_float_is_missing(gqf[i])) && (!bcf_float_is_vector_end(gqf[i]))) sv.gq[i] = gqf[i];
+	      }
 	    }
 	    float rVar = 0;
 	    if (!precise) {
@@ -331,7 +356,8 @@ namespace sansa
       // Check quality and PASS
       bool pass = true;
       if (c.filterForPass) pass = (bcf_has_filter(hdr, rec, const_cast<char*>("PASS"))==1);
-      if ((rec->qual >= c.qualthres) && (pass)) {
+      float const qualVal = (std::isnan(rec->qual)) ? 0 : rec->qual;
+      if ((qualVal >= c.qualthres) && (pass)) {
 	std::string idname = std::string(rec->d.id);
 	if (dupmap.find(idname) == dupmap.end()) {
 	  std::cerr << "Error: SV site does not exist: " << idname << std::endl;
@@ -376,6 +402,7 @@ namespace sansa
 	if (allsv[i].tid != allsv[j].tid) break;
 	if (allsv[j].svStart - allsv[i].svStart > c.bpdiff) break;
 	if (allsv[i].svt != allsv[j].svt) continue;
+	if (allsv[i].mtid != allsv[j].mtid) continue;
 	if (std::abs(allsv[i].svEnd - allsv[j].svEnd) > c.bpdiff) continue;
 	float sizerat = (float) allsv[i].svLen / (float) allsv[j].svLen;
 	if (allsv[i].svLen > allsv[j].svLen) sizerat = (float) allsv[j].svLen / (float) allsv[i].svLen;
@@ -402,21 +429,25 @@ namespace sansa
 	double gqsum2 = 0;
 	uint32_t gqn2 = 0;
 	for(uint32_t k = 0; k < allsv[i].gq.size(); ++k) {
-	  if (allsv[i].gt[k] != 0) {
+	  if ((allsv[i].gt[k] != 0) && (allsv[i].gq[k] >= 0)) {
 	    gqsum1 += allsv[i].gq[k];
 	    ++gqn1;
 	  }
-	  if (allsv[j].gt[k] != 0) {
+	  if ((allsv[j].gt[k] != 0) && (allsv[j].gq[k] >= 0)) {
 	    gqsum2 += allsv[j].gq[k];
 	    ++gqn2;
 	  }
 	}
 	// Normalize
-	// Average GQ of carriers, or fall back to site QUAL when a side has no GQ carriers
-	if (gqn1 > 0) gqsum1 /= (double) gqn1;
-	else gqsum1 = allsv[i].qual;
-	if (gqn2 > 0) gqsum2 /= (double) gqn2;
-	else gqsum2 = allsv[j].qual;
+	// Average GQ of carriers, or site QUAL for both if either side has no carrier with GQ
+	if ((gqn1 > 0) && (gqn2 > 0)) {
+	  gqsum1 /= (double) gqn1;
+	  gqsum2 /= (double) gqn2;
+	} else {
+	  // Never compare a GQ average with a site QUAL
+	  gqsum1 = allsv[i].qual;
+	  gqsum2 = allsv[j].qual;
+	}
 
 	// Mark as duplicate
 	// Debug
@@ -483,8 +514,14 @@ namespace sansa
     boost::program_options::options_description visible_options;
     visible_options.add(generic);
     boost::program_options::variables_map vm;
-    boost::program_options::store(boost::program_options::command_line_parser(argc, argv).options(cmdline_options).positional(pos_args).run(), vm);
-    boost::program_options::notify(vm);
+    try {
+      boost::program_options::store(boost::program_options::command_line_parser(argc, argv).options(cmdline_options).positional(pos_args).run(), vm);
+      boost::program_options::notify(vm);
+    } catch (boost::program_options::error const& e) {
+      std::cerr << "Error: " << e.what() << std::endl;
+      std::cerr << visible_options << "\n";
+      return -1;
+    }
     
 
     // Check command line arguments

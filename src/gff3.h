@@ -54,7 +54,9 @@ namespace sansa
 	    boost::char_separator<char> sepKeyVal("=");
 	    Tokenizer kvTokens(keyval, sepKeyVal);
 	    Tokenizer::iterator kvTokensIt = kvTokens.begin();
+	    if (kvTokensIt == kvTokens.end()) continue;
 	    std::string key = *kvTokensIt++;
+	    if (kvTokensIt == kvTokens.end()) continue;
 	    if (key == "ID") ival = *kvTokensIt;
 	    else if (key == c.idname) kval = *kvTokensIt;
 	    else if (key == "biotype") {
@@ -78,7 +80,9 @@ namespace sansa
 	    boost::char_separator<char> sepKeyVal("=");
 	    Tokenizer kvTokens(keyval, sepKeyVal);
 	    Tokenizer::iterator kvTokensIt = kvTokens.begin();
+	    if (kvTokensIt == kvTokens.end()) continue;
 	    std::string key = *kvTokensIt++;
+	    if (kvTokensIt == kvTokens.end()) continue;
 	    if (key == "ID") ival = *kvTokensIt;
 	    else if (key == "Parent") pval = *kvTokensIt;
 	    else if (key == "biotype") {
@@ -96,9 +100,10 @@ namespace sansa
       for(typename TParentIdMap::iterator pit = tree.begin(); pit!= tree.end(); ++pit) {
 	std::string newParent = pit->second.first;
 	bool carryOn = true;
+	std::set<std::string> seen;  // guards against cyclic Parent links
 	do {
 	  if (pId.find(newParent) != pId.end()) pId[pit->first] = pId[newParent];
-	  if (tree.find(newParent) == tree.end()) carryOn = false;
+	  if ((tree.find(newParent) == tree.end()) || (!seen.insert(newParent).second)) carryOn = false;
 	  else newParent = tree.find(newParent)->second.first;
 	} while (carryOn);
       }
@@ -169,15 +174,27 @@ namespace sansa
       std::string ft = *tokIter++;
       if (ft == c.feature) {
 	if (tokIter != tokens.end()) {
-	  int32_t start = boost::lexical_cast<int32_t>(*tokIter++);
-	  int32_t end = boost::lexical_cast<int32_t>(*tokIter++);
+	  int32_t start = 0;
+	  int32_t end = 0;
+	  if ((!_nextTokenInt(tokIter, tokens.end(), start)) || (!_nextTokenInt(tokIter, tokens.end(), end)) || (tokIter == tokens.end())) {
+	    std::cerr << "Corrupted GFF3 file!" << std::endl;
+	    return 0;
+	  }
 	  ++tokIter; // score
 	  if (tokIter == tokens.end()) {
 	    std::cerr << "Corrupted GFF3 file!" << std::endl;
 	    return 0;
 	  }
-	  char strand = boost::lexical_cast<char>(*tokIter++);
+	  char strand = std::string(*tokIter++)[0];
+	  if (tokIter == tokens.end()) {
+	    std::cerr << "Corrupted GFF3 file!" << std::endl;
+	    return 0;
+	  }
 	  ++tokIter; // frame or phase
+	  if (tokIter == tokens.end()) {
+	    std::cerr << "Corrupted GFF3 file!" << std::endl;
+	    return 0;
+	  }
 	  std::string attr = *tokIter;
 	  boost::char_separator<char> sepAttr(";");
 	  Tokenizer attrTokens(attr, sepAttr);
@@ -187,7 +204,9 @@ namespace sansa
 	    boost::char_separator<char> sepKeyVal("=");
 	    Tokenizer kvTokens(keyval, sepKeyVal);
 	    Tokenizer::iterator kvTokensIt = kvTokens.begin();
+	    if (kvTokensIt == kvTokens.end()) continue;
 	    std::string key = *kvTokensIt++;
+	    if (kvTokensIt == kvTokens.end()) continue;
 	    if ((key == "ID") || (key == "Parent") || (key == c.idname)) {
 	      std::string ivl = *kvTokensIt;
 	      if (pId.find(ivl) != pId.end()) {
@@ -244,7 +263,7 @@ namespace sansa
     // Overlapping intervals for each label
     TGenomicRegions overlappingRegions;
     overlappingRegions.resize(gRegions.size(), TChromosomeRegions());
-    parseGFF3All(c, overlappingRegions, geneIds, pCoding);
+    if (!parseGFF3All(c, overlappingRegions, geneIds, pCoding)) return 0;
 
     // Make intervals non-overlapping for each label
     for(uint32_t refIndex = 0; refIndex < overlappingRegions.size(); ++refIndex) {
